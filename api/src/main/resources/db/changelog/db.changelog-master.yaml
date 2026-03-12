@@ -1,0 +1,55 @@
+databaseChangeLog:
+  - changeSet:
+      id: 1
+      author: system
+      changes:
+        - createTable:
+            tableName: sensor_metrics
+            columns:
+              - column:
+                  name: id
+                  type: bigint
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: sensor_id
+                  type: varchar(255)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: metric_type
+                  type: varchar(50)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: value
+                  type: double
+                  constraints:
+                    nullable: false
+              - column:
+                  name: timestamp
+                  type: timestamp
+                  constraints:
+                    nullable: false
+        - createIndex:
+            indexName: idx_sensor_id
+            tableName: sensor_metrics
+            columns:
+              - column:
+                  name: sensor_id
+        - createIndex:
+            indexName: idx_timestamp
+            tableName: sensor_metrics
+            columns:
+              - column:
+                  name: timestamp
+        - createIndex:
+            indexName: idx_sensor_timestamp
+            tableName: sensor_metrics
+            columns:
+              - column:
+                  name: sensor_id
+              - column:
+                  name: timestamp
