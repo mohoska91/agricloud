@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 003
+      author: system
+      comment: Convert sensor_metrics table to TimescaleDB hypertable
+      changes:
+        - sql:
+            sql: SELECT create_hypertable('sensor_metrics', 'timestamp', if_not_exists => TRUE, chunk_time_interval => INTERVAL '7 days');
+      rollback:
+        - sql:
+            sql: SELECT drop_hypertable('sensor_metrics', if_exists => TRUE);
