@@ -1,0 +1,202 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: sensordb
+    environment:
+      POSTGRES_DB: sensordb
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - agricloud-network
+
+  kafka:
+    image: apache/kafka:4.0.0   # Pin the image version instead of using "latest"
+    container_name: kafka
+    ports:
+      - "9092:9092"             # Expose Kafka broker port to the host
+    environment:
+      KAFKA_NODE_ID: 1
+      # Unique ID of this Kafka node inside the cluster
+
+      KAFKA_PROCESS_ROLES: broker,controller
+      # Run this container in KRaft mode with both roles:
+      # - broker: handles producers/consumers
+      # - controller: manages cluster metadata
+
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      # Listeners bound inside the container:
+      # - PLAINTEXT on 9092 for client traffic
+      # - CONTROLLER on 9093 for KRaft controller communication
+
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      # Address advertised to other containers on the Docker network
+      # Your api and writer services should connect to kafka:9092
+
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # Declares which listener is used for controller communication
+
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      # Maps listener names to security protocols
+      # PLAINTEXT is enough for local development
+
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # Defines the KRaft controller quorum
+      # In single-node mode, node 1 is both the only controller and voter
+
+      CLUSTER_ID: rkKB5pSvT7SaxB6_MpKlvA
+      # Static cluster ID required by KRaft mode
+      # Keep it fixed for local development unless you intentionally reset Kafka storage
+
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      # Allows Kafka to auto-create topics when a producer/consumer first references them
+      # Convenient for local dev, but explicit topic creation is still cleaner
+
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      # Internal __consumer_offsets topic replication factor
+      # Must be 1 in a single-broker setup, otherwise consumer groups can break
+
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      # Internal transaction topic replication factor
+      # Also must be 1 for single-node local Kafka
+
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # Minimum in-sync replicas required for transaction state writes
+      # With one broker, this must be 1
+
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      # Removes the default delay before consumer groups start rebalancing
+      # Useful in local dev so consumers start faster
+
+      KAFKA_NUM_PARTITIONS: 1
+      # Default partition count for auto-created topics
+      # With 1 partition, only one consumer in the same group will actively consume
+
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/9092'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+      # Simple health check:
+      # verifies that Kafka is listening on port 9092
+    networks:
+      - agricloud-network
+
+  writer-1:
+    build:
+      context: .
+      dockerfile: ./writer/Dockerfile
+      args:
+        - COMPONENT=writer
+    container_name: writer-1
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/sensordb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_KAFKA_CONSUMER_GROUP_ID: writer-group
+    networks:
+      - agricloud-network
+    restart: unless-stopped
+
+  writer-2:
+    build:
+      dockerfile: ./writer/Dockerfile
+    container_name: writer-2
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/sensordb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SPRING_KAFKA_CONSUMER_GROUP_ID: writer-group
+    networks:
+      - agricloud-network
+    restart: unless-stopped
+
+  api:
+    build:
+      context: .
+      dockerfile: ./api/Dockerfile
+    container_name: api
+    depends_on:
+      postgres:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      writer-1:
+        condition: service_started
+    ports:
+      - "8080:8080"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/sensordb
+      SPRING_DATASOURCE_USERNAME: postgres
+      SPRING_DATASOURCE_PASSWORD: postgres
+      SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    networks:
+      - agricloud-network
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+    networks:
+      - agricloud-network
+    restart: unless-stopped
+
+  data-seeder:
+    build:
+      context: ./data-seeder
+      dockerfile: Dockerfile
+    container_name: data-seeder
+    depends_on:
+      api:
+        condition: service_started
+    environment:
+      API_URL: http://api:8080/api/sensors/metrics
+      SEED_INTERVAL: 5
+      SENSOR_COUNT: 10
+      MAX_REQUESTS: 0
+    networks:
+      - agricloud-network
+    restart: on-failure
+
+networks:
+  agricloud-network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  grafana_data:
